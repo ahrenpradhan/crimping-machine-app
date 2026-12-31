@@ -12,6 +12,7 @@ export default defineConfig({
     build: {
       rollupOptions: {
         input: { index: resolve(__dirname, 'src/main/index.ts') },
+        external: ['serialport'],
       },
     },
   },

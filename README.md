@@ -21,11 +21,17 @@ npm run typecheck
 npm run build && npm start       # production build
 ```
 
+Arduino linear transducer (simulated pressure): `npm run dev:arduino` / `npm run start:arduino` (sets `CRIMP_LINEAR_SOURCE=arduino`).
+
 Real hardware (Phase 5): `npm run dev:hw` / `npm run start:hw` (sets `CRIMP_SIMULATION=false`).
 
 | Env var | Meaning |
 | --- | --- |
 | `CRIMP_SIMULATION=false` | use Modbus hardware instead of the simulator |
+| `CRIMP_LINEAR_SOURCE` | `sim`, `modbus`, or `arduino` (defaults to `sim` / `modbus` from `CRIMP_SIMULATION`) |
+| `CRIMP_PRESSURE_SOURCE` | `sim` or `modbus` (defaults to `sim` / `modbus` from `CRIMP_SIMULATION`) |
+| `CRIMP_ARDUINO_PORT` | Arduino USB serial port (default `COM5` on Windows, `/dev/ttyACM0` on Linux) |
+| `CRIMP_ARDUINO_BAUD` | Arduino serial baud rate (default `115200`) |
 | `CRIMP_SERIAL_PORT` | e.g. `/dev/ttyUSB0` or `COM3` |
 | `CRIMP_BAUD` | default 38400 |
 | `CRIMP_KIOSK=1` | fullscreen kiosk window (Raspberry Pi touchscreen) |
@@ -50,10 +56,10 @@ Linear / pressure transducer -> analog input (ADC) -> Modbus register -> RS485 -
 ```
 src/
   main/
-    config.ts               ALL constants: SIMULATION, rates, limits, sensor calibration, serial
+    config.ts               ALL constants: SIMULATION, sensor sources, rates, limits, calibration, serial/Arduino
     modbus/RegisterMap.ts   the ONLY file with register addresses (placeholders - fill in)
     modbus/ModbusClient.ts  IModbusClient interface + real Modbus RTU client (modbus-serial)
-    sensors/                AnalogSensor (raw -> V/mA -> unit), LinearSensor, PressureSensor, SensorManager
+    sensors/                AnalogSensor (raw -> V/mA -> unit, incl. 0-5 V), LinearSensor, PressureSensor, ArduinoLinearClient, HybridSensorClient, SensorManager
     machine/                CrimpController, MachineState, MachineOutput, CycleRecorder
     simulation/             SimulatedPlant (press model) + SimulatedModbusClient (raw counts + noise)
     ipc/machineHandlers.ts  the only place the renderer reaches machine logic
@@ -183,6 +189,33 @@ ANY STATE -> FAULT
 ### Simulation
 
 `SimulatedPlant` models the ram (accelerates, slows under load), a die-contact point after which pressure rises non-linearly with displacement (with hydraulic lag), and an automatic retract a moment after stopping. `MachineOutput.startClosing()/stopClosing()` drive it, so the control loop is genuinely closed. `SimulatedModbusClient` returns **raw ADC counts** with Gaussian noise and quantisation, so the whole raw -> volts -> engineering path runs exactly as it will with hardware.
+
+## Using the Arduino linear transducer (TEX 0075)
+
+The app can read the linear transducer directly from an Arduino Leonardo over USB serial while keeping pressure either simulated (default) or on Modbus RTU:
+
+- **Defaults (`src/main/config.ts`):** `ARDUINO` uses `COM5` on Windows (`/dev/ttyACM0` on Linux) at `115200` baud; `ARDUINO_LINEAR_SENSOR` is calibrated as `0-5V`, 10-bit ADC (`rawFullScale: 1023`), `0-75 mm` electrical stroke (TEX 0075).
+- **Serial format:** `ArduinoLinearClient` reads lines matching `ADC: 1023 | Pin V: 5.00 V | Stroke: 75.00 mm` as well as bare integer ADC readings (e.g. `512`).
+- **Connection handling:** asserts `DTR`/`RTS` for Arduino Leonardo native USB CDC, waits up to `2500 ms` for the first valid reading before reporting connected (so the app starts cleanly in `IDLE` instead of latching a startup fault), and flags readings as stale if no line arrives for `staleTimeoutMs` (`1500 ms`).
+
+```bash
+# Real Arduino linear transducer + simulated pressure (header shows HARDWARE)
+npm run dev:arduino
+npm run start:arduino
+
+# Override port / baud
+CRIMP_ARDUINO_PORT=COM6 CRIMP_ARDUINO_BAUD=115200 npm run dev:arduino
+
+# Real Arduino linear transducer + real Modbus pressure transducer
+CRIMP_SIMULATION=false CRIMP_LINEAR_SOURCE=arduino npm run dev
+```
+
+**Notes:**
+- Close the Arduino IDE Serial Monitor before starting the app (only one process can open `COM5` at a time).
+- If the sketch uses `delay(200)` (~5 Hz), live readouts work fine, though lowering the delay (or printing just `Serial.println(rawAdc);`) gives smoother graphs and tighter stop accuracy.
+- Press **TEACH** when the die is fully open to zero the displacement reading.
+- `LIMITS.maxTargetDisplacementMm` (`45`) and `LIMITS.maxDisplacementMm` (`48`) in `src/main/config.ts` are smaller than the TEX 0075's `75 mm` electrical stroke; adjust them to match your press stroke before running crimping cycles.
+- Only `sim` + `sim`, `modbus` + `modbus`, and `arduino` + (`sim` or `modbus`) source combinations are supported.
 
 ## Connecting the real I/O module (Phase 5)
 

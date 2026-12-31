@@ -3,7 +3,18 @@ import { join } from 'node:path';
 import { SEED_PROFILES } from '../shared/recipe';
 import { uiZoomFor } from '../shared/screen';
 import type { AppInfo, DatabaseStatus } from '../shared/types';
-import { ACQUISITION, GEOMETRY, HISTORY, LIMITS, SERIAL, SIMULATION, TIMING } from './config';
+import {
+  ACQUISITION,
+  ARDUINO,
+  ARDUINO_LINEAR_SENSOR,
+  GEOMETRY,
+  HISTORY,
+  LIMITS,
+  LINEAR_SOURCE,
+  PRESSURE_SOURCE,
+  SERIAL,
+  TIMING,
+} from './config';
 import { CycleLogger } from './db/CycleLogger';
 import { MachineStore } from './db/MachineStore';
 import { openDatabase } from './db/openDatabase';
@@ -11,6 +22,9 @@ import { registerMachineHandlers } from './ipc/machineHandlers';
 import { CrimpController } from './machine/CrimpController';
 import { LogMachineOutput, SimulatedMachineOutput, type MachineOutput } from './machine/MachineOutput';
 import { ModbusClient, type IModbusClient } from './modbus/ModbusClient';
+import { ArduinoLinearClient } from './sensors/ArduinoLinearClient';
+import { HybridSensorClient } from './sensors/HybridSensorClient';
+import { LinearSensor } from './sensors/LinearSensor';
 import { SensorManager } from './sensors/SensorManager';
 import { SimulatedModbusClient } from './simulation/SimulatedModbusClient';
 import { SimulatedPlant } from './simulation/SimulatedPlant';
@@ -94,18 +108,45 @@ async function openStore(): Promise<{ store: MachineStore | null; status: Databa
   }
 }
 
-/** Wire the machine together. Simulation and hardware differ only in these three objects. */
+/** Wire the machine together. Simulation, Arduino and Modbus differ only here. */
 function startMachine(store: MachineStore | null, database: DatabaseStatus): void {
-  const plant = SIMULATION ? new SimulatedPlant() : null;
-  const client: IModbusClient = plant ? new SimulatedModbusClient(plant) : new ModbusClient();
+  const usingArduino = LINEAR_SOURCE === 'arduino';
+  const usingSimPressure = PRESSURE_SOURCE === 'sim';
+  const isPureSimulation = LINEAR_SOURCE === 'sim' && PRESSURE_SOURCE === 'sim';
+
+  if (!usingArduino && LINEAR_SOURCE !== PRESSURE_SOURCE) {
+    throw new Error(
+      `Unsupported sensor combination: LINEAR_SOURCE=${LINEAR_SOURCE}, PRESSURE_SOURCE=${PRESSURE_SOURCE}`,
+    );
+  }
+
+  const plant = usingSimPressure ? new SimulatedPlant() : null;
+  let client: IModbusClient;
+  let linearSensor: LinearSensor;
+
+  if (usingArduino) {
+    const pressureClient: IModbusClient = plant
+      ? new SimulatedModbusClient(plant)
+      : new ModbusClient();
+    client = new HybridSensorClient(new ArduinoLinearClient(), pressureClient);
+    linearSensor = new LinearSensor(ARDUINO_LINEAR_SENSOR);
+  } else {
+    client = plant ? new SimulatedModbusClient(plant) : new ModbusClient();
+    linearSensor = new LinearSensor();
+  }
+
   // v1: outputs are simulated or log-only. No physical switch/solenoid control.
   const output: MachineOutput = plant ? new SimulatedMachineOutput(plant) : new LogMachineOutput();
 
-  const sensors = new SensorManager(client, {
-    sampleRateHz: TIMING.sampleRateHz,
-    maxConsecutiveErrors: ACQUISITION.maxConsecutiveErrors,
-    reconnectIntervalMs: ACQUISITION.reconnectIntervalMs,
-  });
+  const sensors = new SensorManager(
+    client,
+    {
+      sampleRateHz: TIMING.sampleRateHz,
+      maxConsecutiveErrors: ACQUISITION.maxConsecutiveErrors,
+      reconnectIntervalMs: ACQUISITION.reconnectIntervalMs,
+    },
+    linearSensor,
+  );
   const controller = new CrimpController(sensors, output, LIMITS, GEOMETRY);
 
   // Every finished cycle goes into the history (the controller knows nothing about SQL).
@@ -116,7 +157,7 @@ function startMachine(store: MachineStore | null, database: DatabaseStatus): voi
   }
 
   const info: AppInfo = {
-    simulation: SIMULATION,
+    simulation: isPureSimulation,
     sampleRateHz: TIMING.sampleRateHz,
     uiRateHz: TIMING.uiRateHz,
     geometry: GEOMETRY, //test
@@ -140,14 +181,20 @@ function startMachine(store: MachineStore | null, database: DatabaseStatus): voi
 
   void client.connect().catch((err: unknown) => {
     // SensorManager keeps retrying and reports the state to the UI.
-    console.error('[Modbus] initial connect failed:', err instanceof Error ? err.message : err);
+    console.error('[Sensors] initial connect failed:', err instanceof Error ? err.message : err);
   });
   sensors.start();
 
   console.log(
-    SIMULATION
+    isPureSimulation
       ? '[App] SIMULATION mode - no hardware in use'
-      : `[App] HARDWARE mode - Modbus RTU on ${SERIAL.path} @ ${SERIAL.baudRate} baud`,
+      : usingArduino
+        ? `[App] ARDUINO mode - linear on ${ARDUINO.path} @ ${ARDUINO.baudRate} baud, pressure: ${
+            usingSimPressure
+              ? 'SIMULATED (no hardware)'
+              : `Modbus RTU on ${SERIAL.path} @ ${SERIAL.baudRate} baud`
+          }`
+        : `[App] HARDWARE mode - Modbus RTU on ${SERIAL.path} @ ${SERIAL.baudRate} baud`,
   );
 
   teardown = () => {

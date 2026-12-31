@@ -4,6 +4,10 @@
  *
  * Environment overrides (handy on the Raspberry Pi):
  *   CRIMP_SIMULATION=false   use real Modbus hardware instead of the simulator
+ *   CRIMP_LINEAR_SOURCE=arduino | modbus | sim   linear transducer source
+ *   CRIMP_PRESSURE_SOURCE=modbus | sim           pressure transducer source
+ *   CRIMP_ARDUINO_PORT=COM5  Arduino USB serial port (default: COM5 / /dev/ttyACM0)
+ *   CRIMP_ARDUINO_BAUD=115200
  *   CRIMP_SERIAL_PORT=/dev/ttyUSB0   (or COM3 on Windows)
  *   CRIMP_BAUD=38400
  *   CRIMP_KIOSK=1            fullscreen kiosk window
@@ -13,14 +17,41 @@
 import type { DieGeometry } from '../shared/linear';
 import type { SensorCalibration } from '../shared/types';
 
+export type LinearSource = 'sim' | 'modbus' | 'arduino';
+export type PressureSource = 'sim' | 'modbus';
+
 function envFlag(name: string, fallback: boolean): boolean {
   const value = process.env[name];
   if (value === undefined || value === '') return fallback;
   return !['0', 'false', 'no', 'off'].includes(value.toLowerCase());
 }
 
+function envChoice<T extends string>(
+  name: string,
+  allowed: readonly T[],
+  fallback: T,
+): T {
+  const value = process.env[name]?.trim().toLowerCase();
+  if (!value) return fallback;
+  return (allowed as readonly string[]).includes(value) ? (value as T) : fallback;
+}
+
 /** true = generated data, no hardware needed. */
 export const SIMULATION: boolean = envFlag('CRIMP_SIMULATION', true);
+
+/** Where displacement readings come from ('arduino', 'modbus', or 'sim'). */
+export const LINEAR_SOURCE: LinearSource = envChoice(
+  'CRIMP_LINEAR_SOURCE',
+  ['sim', 'modbus', 'arduino'],
+  SIMULATION ? 'sim' : 'modbus',
+);
+
+/** Where pressure readings come from ('modbus' or 'sim'). */
+export const PRESSURE_SOURCE: PressureSource = envChoice(
+  'CRIMP_PRESSURE_SOURCE',
+  ['sim', 'modbus'],
+  SIMULATION ? 'sim' : 'modbus',
+);
 
 /** SQLite history (recipes + every crimp cycle). */
 export const HISTORY = {
@@ -48,6 +79,16 @@ export const SERIAL = {
   stopBits: 1 as const,
   /** Per-request response timeout. Must be well under one sample period x a few. */
   timeoutMs: 100,
+};
+
+/** Arduino USB serial link (linear transducer, e.g. Arduino Leonardo on COM5). */
+export const ARDUINO = {
+  path:
+    process.env.CRIMP_ARDUINO_PORT ??
+    (process.platform === 'win32' ? 'COM5' : '/dev/ttyACM0'),
+  baudRate: Number(process.env.CRIMP_ARDUINO_BAUD) || 115200,
+  /** Max age of the last valid line before readings are treated as stale. */
+  staleTimeoutMs: 1500,
 };
 
 /** Basic software limits - NOT a safety system. */
@@ -98,6 +139,18 @@ export const LINEAR_SENSOR: SensorCalibration = {
   rawFullScale: 4095,
   engMin: 0,
   engMax: 50,
+  zeroOffset: 0,
+};
+
+/**
+ * Linear transducer on Arduino Leonardo A0 (10-bit ADC, 0-5 V):
+ * TEX 0075 = 75 mm electrical stroke.
+ */
+export const ARDUINO_LINEAR_SENSOR: SensorCalibration = {
+  inputType: '0-5V',
+  rawFullScale: 1023,
+  engMin: 0,
+  engMax: 75,
   zeroOffset: 0,
 };
 

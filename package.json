@@ -8,9 +8,11 @@
   "private": true,
   "scripts": {
     "dev": "electron-vite dev",
+    "dev:arduino": "cross-env CRIMP_LINEAR_SOURCE=arduino electron-vite dev",
     "dev:hw": "cross-env CRIMP_SIMULATION=false electron-vite dev",
     "build": "electron-vite build",
     "start": "electron-vite preview",
+    "start:arduino": "cross-env CRIMP_LINEAR_SOURCE=arduino electron-vite preview",
     "start:hw": "cross-env CRIMP_SIMULATION=false electron-vite preview",
     "typecheck": "tsc --noEmit -p tsconfig.node.json && tsc --noEmit -p tsconfig.web.json",
     "verify": "tsx scripts/verify-sim.ts",

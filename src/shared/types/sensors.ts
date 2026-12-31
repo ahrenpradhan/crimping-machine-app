@@ -4,7 +4,7 @@ export type AnalogChannel = 'displacement' | 'pressure';
 export type ConnectionStatus = 'disconnected' | 'connecting' | 'connected' | 'error';
 
 /** Electrical signal type wired to an analog input. */
-export type AnalogInputType = '0-10V' | '4-20mA';
+export type AnalogInputType = '0-5V' | '0-10V' | '4-20mA';
 
 /**
  * Simple per-sensor calibration constants (no settings UI yet - these live in

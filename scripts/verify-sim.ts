@@ -5,13 +5,18 @@
  * Run with:  npm run verify        (no Electron window, no hardware)
  */
 import type { IModbusClient } from '../src/main/modbus/ModbusClient';
-import { GEOMETRY, LIMITS } from '../src/main/config';
+import { ARDUINO_LINEAR_SENSOR, GEOMETRY, LIMITS } from '../src/main/config';
 import { CycleLogger } from '../src/main/db/CycleLogger';
 import { MachineStore } from '../src/main/db/MachineStore';
 import { MIGRATIONS } from '../src/main/db/schema';
 import type { SqlDb } from '../src/main/db/SqlDb';
 import { CrimpController } from '../src/main/machine/CrimpController';
 import { SimulatedMachineOutput } from '../src/main/machine/MachineOutput';
+import {
+  parseArduinoAdcLine,
+  type IDisplacementSource,
+} from '../src/main/sensors/ArduinoLinearClient';
+import { HybridSensorClient } from '../src/main/sensors/HybridSensorClient';
 import { LinearSensor } from '../src/main/sensors/LinearSensor';
 import { PressureSensor } from '../src/main/sensors/PressureSensor';
 import { SensorManager } from '../src/main/sensors/SensorManager';
@@ -126,6 +131,55 @@ async function main(): Promise<void> {
     wireBreak = true;
   }
   check('4-20mA reading of 0 counts is flagged as wire break', wireBreak);
+
+  // ---- 1b. Arduino linear transducer (0-5 V, 10-bit ADC, TEX 0075) -------
+  const linArduino = new LinearSensor(ARDUINO_LINEAR_SENSOR);
+  check(
+    'arduino 0-5V scaling: 0 -> 0 mm, 1023 -> 75 mm, 512 -> ~37.54 mm',
+    close(linArduino.convert(0).value, 0, 1e-6) &&
+      close(linArduino.convert(1023).value, 75, 1e-6) &&
+      close(linArduino.convert(512).value, (512 / 1023) * 75, 1e-6) &&
+      close(linArduino.convert(512).electrical, (512 / 1023) * 5, 1e-6),
+  );
+  let overFiveVolts = false;
+  try {
+    linArduino.convert(1200);
+  } catch {
+    overFiveVolts = true;
+  }
+  check('arduino 0-5V reading > 5.25 V is rejected', overFiveVolts);
+  check(
+    'parseArduinoAdcLine parses exact sketch output',
+    parseArduinoAdcLine('ADC: 1023 | Pin V: 5.00 V | Stroke: 75.00 mm') === 1023 &&
+      parseArduinoAdcLine('ADC: 0 | Pin V: 0.00 V | Stroke: 0.00 mm') === 0 &&
+      parseArduinoAdcLine('ADC: 512 | Pin V: 2.50 V | Stroke: 37.54 mm\r') === 512 &&
+      parseArduinoAdcLine(' 256 \r\n') === 256,
+  );
+  check(
+    'parseArduinoAdcLine rejects invalid or out-of-range lines',
+    parseArduinoAdcLine('') === null &&
+      parseArduinoAdcLine('Starting...') === null &&
+      parseArduinoAdcLine('ADC: 1024 | Pin V: 5.00 V | Stroke: 75.07 mm') === null &&
+      parseArduinoAdcLine('ADC: -1') === null &&
+      parseArduinoAdcLine('Pin V: 2.50 V') === null,
+  );
+  const mockDisp: IDisplacementSource = {
+    connect: async () => {},
+    disconnect: async () => {},
+    readDisplacementRaw: () => 512,
+    getConnectionStatus: () => 'connected',
+  };
+  const hybridPlant = new SimulatedPlant();
+  const hybridClient = new HybridSensorClient(mockDisp, new SimulatedModbusClient(hybridPlant));
+  await hybridClient.connect();
+  const hybridRaw = await hybridClient.readAnalogInputs();
+  check(
+    'HybridSensorClient combines Arduino displacement + pressure source',
+    hybridClient.getConnectionStatus() === 'connected' &&
+      hybridRaw.displacement === 512 &&
+      Number.isFinite(hybridRaw.pressure),
+  );
+  await hybridClient.disconnect();
 
   // ---- 2. Full stack -----------------------------------------------------
   const plant = new SimulatedPlant();

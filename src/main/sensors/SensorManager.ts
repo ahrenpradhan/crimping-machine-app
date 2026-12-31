@@ -144,7 +144,15 @@ export class SensorManager extends EventEmitter {
   private async acquire(): Promise<Sample | null> {
     try {
       if (this.client.getConnectionStatus() !== 'connected') {
+        if (this.health === 'STARTING' && this.client.getConnectionStatus() === 'connecting') {
+          this.message = 'Connecting to sensors...';
+          return null;
+        }
         await this.tryReconnect();
+        if (this.health === 'STARTING' && this.client.getConnectionStatus() === 'connecting') {
+          this.message = 'Connecting to sensors...';
+          return null;
+        }
         throw new Error('Modbus not connected');
       }
       const raw = await this.client.readAnalogInputs();
